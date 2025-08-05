@@ -29,8 +29,16 @@ class GameState:
     remaining_words: List[str]
     solved_groups: List[Dict[str, List[str]]]
     failed_attempts: int
-    one_off_attempts: int = 0
+    one_off_count: int = 0  # Track one-offs separately for AI feedback
+    previous_guesses: List[List[str]] = None  # Track previous guesses to avoid repeats
+    one_off_attempts: List[List[str]] = None  # Track one-off attempts with their words
     max_failed_attempts: int = 4
+    
+    def __post_init__(self):
+        if self.previous_guesses is None:
+            self.previous_guesses = []
+        if self.one_off_attempts is None:
+            self.one_off_attempts = []
 
 
 def parse_arguments():
@@ -137,25 +145,33 @@ class NYTConnectionsSolver:
     def create_prompt(self, game_state: GameState) -> str:
         """Create the prompt for the OpenAI API based on current game state."""
         remaining_words_str = ", ".join(game_state.remaining_words)
-        solved_groups_str = ""
-        
-        if game_state.solved_groups:
-            solved_groups_str = "\n\nAlready solved groups:\n"
-            for i, group in enumerate(game_state.solved_groups, 1):
-                solved_groups_str += f"Group {i}: {', '.join(group['words'])} ({group.get('category', 'Unknown')})\n"
         
         failed_attempts_note = ""
         if game_state.failed_attempts > 0:
             failed_attempts_note = f"\n\nNote: {game_state.failed_attempts} previous suggestions were not accepted. Please try a different grouping."
         
-        # Add note about one-off attempts if any
+        # Add note about one-off attempts if any (tracked separately for AI feedback)
         one_off_note = ""
-        if hasattr(game_state, 'one_off_attempts') and game_state.one_off_attempts > 0:
-            one_off_note = f"\n\nNote: {game_state.one_off_attempts} previous suggestions were close but off by one word. Be more careful with word selection."
+        if game_state.one_off_count > 0:
+            one_off_note = f"\n\nNote: {game_state.one_off_count} previous suggestions were close but off by one word. Be more careful with word selection."
+            # Include the specific one-off attempts so AI knows which 3 words belong together
+            one_off_details = "\n\nOne-off attempts (3 of these 4 words belong together):"
+            for attempt in game_state.one_off_attempts:
+                one_off_details += f"\n- {', '.join(attempt)}"
+            one_off_note += one_off_details
+        
+        # Add list of previous guesses to avoid repeats
+        previous_guesses_note = ""
+        if game_state.previous_guesses:
+            previous_guesses_note = "\n\nPrevious guesses (do not repeat these exact combinations):"
+            for guess in game_state.previous_guesses:
+                previous_guesses_note += f"\n- {', '.join(guess)}"
+        
+
         
         prompt = f"""You are helping solve a NYT Connections puzzle. You need to find groups of 4 words that share a common theme or category.
 
-Remaining words: {remaining_words_str}{solved_groups_str}{failed_attempts_note}{one_off_note}
+Remaining words: {remaining_words_str}{failed_attempts_note}{one_off_note}{previous_guesses_note}
 
 Instructions:
 1. Look at the remaining words and identify ONE group of 4 words that share a clear, specific theme or category
@@ -173,6 +189,7 @@ Important:
 - If you're unsure about a grouping, don't suggest it
 - Focus on the most obvious and clear connection
 - If previous attempts were off by one word, be extra careful with word selection
+- Do not repeat any previous guesses exactly
 
 Return only the JSON object, no other text."""
         
@@ -197,10 +214,11 @@ Return only the JSON object, no other text."""
             # Note: o4-mini only supports default temperature (1), no custom temperature allowed
         }
         
+        # TEMPORARY: Print the prompt
+        # print(f"🔍 Debug: Prompt: {prompt}")
+
         if self.debug_mode:
             print(f"🔍 Debug: Full payload: {json.dumps(payload, indent=2)}")
-        
-
         
         try:
             if self.debug_mode:
@@ -216,7 +234,7 @@ Return only the JSON object, no other text."""
                 self.base_url,
                 headers=self.headers,
                 json=payload,
-                timeout=30
+                timeout=120
             )
             
             # Calculate thinking time and update progress
@@ -308,12 +326,12 @@ Return only the JSON object, no other text."""
                          accepted: bool, category: Optional[str] = None, was_one_off: bool = False) -> None:
         """Update the game state based on user feedback."""
         if accepted:
-            # Add to solved groups with color
+            # Add to solved groups with proper field separation
             group_data = {
                 'words': suggestion['group'],
-                'category': category or suggestion['category'],
-                'explanation': suggestion['explanation'],
-                'color': category.lower() if category else None  # Store the color
+                'category': suggestion['category'],  # Keep AI-derived category
+                'explanation': suggestion['explanation'],  # Keep AI-derived explanation
+                'color': category.lower() if category else None  # Store user-provided color separately
             }
             game_state.solved_groups.append(group_data)
             
@@ -324,11 +342,15 @@ Return only the JSON object, no other text."""
             
             print(f"✅ Group accepted! {len(game_state.remaining_words)} words remaining.")
         else:
+            # Track the failed attempt
+            game_state.failed_attempts += 1
+            game_state.previous_guesses.append(suggestion['group'])
+            
             if was_one_off:
-                game_state.one_off_attempts += 1
-                print(f"⚠️  Group was close but off by one word. One-off attempts: {game_state.one_off_attempts}")
+                game_state.one_off_count += 1  # Track for AI feedback
+                game_state.one_off_attempts.append(suggestion['group'])  # Track the words
+                print(f"⚠️  Group was close but off by one word. Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}")
             else:
-                game_state.failed_attempts += 1
                 print(f"❌ Group rejected. Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}")
     
     def display_final_results(self, game_state: GameState) -> None:
@@ -382,8 +404,6 @@ Return only the JSON object, no other text."""
         print(f"{self.colorize('📊 STATS:', 'bold')}")
         print(f"   {self.colorize('Total groups solved:', 'green')} {len(game_state.solved_groups)}")
         print(f"   {self.colorize('Failed attempts:', 'red')} {game_state.failed_attempts}")
-        if game_state.one_off_attempts > 0:
-            print(f"   {self.colorize('One-off attempts:', 'yellow')} {game_state.one_off_attempts}")
         print(f"   {self.colorize('Total thinking time:', 'cyan')} {self.total_thinking_time:.1f} seconds")
         
         if game_state.failed_attempts >= game_state.max_failed_attempts:
@@ -434,7 +454,7 @@ Return only the JSON object, no other text."""
                 print(f"Remaining words: {', '.join(game_state.remaining_words)}")
                 
                 # Determine the color based on solved groups
-                colors_used = [group.get('category', '').lower() for group in game_state.solved_groups]
+                colors_used = [group.get('color', '').lower() for group in game_state.solved_groups if group.get('color')]
                 available_colors = ['yellow', 'green', 'blue', 'purple']
                 remaining_color = None
                 
@@ -448,6 +468,7 @@ Return only the JSON object, no other text."""
                 
                 # Ask user if they want to get the category name from AI
                 final_category_name = None
+                final_explanation = None
                 while True:
                     choice = input("\nWould you like the AI to name this category? (yes/no): ").strip().lower()
                     if choice in ['yes', 'y']:
@@ -463,10 +484,12 @@ What do these words have in common? Return ONLY a JSON object with this structur
                         final_suggestion = self.call_openai_api(final_prompt)
                         if final_suggestion:
                             final_category_name = final_suggestion['category']
+                            final_explanation = final_suggestion['explanation']
                             print(f"\n🤖 AI suggests: {self.colorize(final_category_name, 'cyan')}")
-                            print(f"Explanation: {final_suggestion['explanation']}")
+                            print(f"Explanation: {final_explanation}")
                         else:
                             final_category_name = "(error when attempting to name final category)"
+                            final_explanation = "(error when attempting to name final category)"
                             print(f"\n❌ {self.colorize('Error: Could not get AI to name the final category', 'red')}")
                         break
                     elif choice in ['no', 'n']:
@@ -475,12 +498,12 @@ What do these words have in common? Return ONLY a JSON object with this structur
                     else:
                         print("❌ Please enter 'yes' or 'no'.")
                 
-                # Add final category to solved groups with explicit color
+                # Add final category to solved groups with proper field separation
                 final_group_data = {
                     'words': game_state.remaining_words.copy(),
-                    'category': remaining_color.capitalize(),
-                    'explanation': final_category_name or "(did not ask AI to name category)",
-                    'color': remaining_color  # Store the explicit color
+                    'category': final_category_name or "(did not ask AI to name category)",  # Store AI-derived category
+                    'explanation': final_explanation or "(did not ask AI to name category)",  # Store AI-derived explanation
+                    'color': remaining_color  # Store the color separately
                 }
                 game_state.solved_groups.append(final_group_data)
                 
