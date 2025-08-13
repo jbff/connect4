@@ -9,7 +9,7 @@ suggest conceptual groups of 4 words at a time, helping users solve the puzzle.
 Usage:
     python nyt_connections_solver.py word1,word2,word3,...,word16
     python nyt_connections_solver.py --file words.txt
-    python nyt_connections_solver.py --file words.txt --thinking
+    python nyt_connections_solver.py --file words.txt --debug
 """
 
 import os
@@ -20,8 +20,6 @@ import argparse
 import time
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
-from datetime import datetime
-
 
 @dataclass
 class GameState:
@@ -50,7 +48,7 @@ def parse_arguments():
 Examples:
   python nyt_connections_solver.py apple,banana,orange,grape,car,truck,bus,bike,red,blue,green,yellow,cat,dog,bird,fish
   python nyt_connections_solver.py --file words.txt
-  python nyt_connections_solver.py --file words.txt --thinking
+  python nyt_connections_solver.py --file words.txt --debug
         """
     )
     
@@ -411,17 +409,6 @@ Return only the JSON object, no other text."""
         elif len(game_state.solved_groups) == 4:
             print(f"\n{self.colorize('🎯 Perfect solve! All groups found!', 'green')}")
     
-    def play_again(self) -> bool:
-        """Ask if the user wants to play again."""
-        while True:
-            response = input("\nWould you like to solve another puzzle? (yes/no): ").strip().lower()
-            if response in ['yes', 'y']:
-                return True
-            elif response in ['no', 'n']:
-                return False
-            else:
-                print("❌ Please enter 'yes' or 'no'.")
-    
     def run(self, words: List[str]):
         """Main game loop."""
         print(self.colorize("🎯 NYT Connections Co-solver", "bold"))
@@ -435,8 +422,6 @@ Return only the JSON object, no other text."""
         )
         
         print(f"✅ Got {len(words)} words. Let's start solving!")
-        print(f"Words: {', '.join(words)}")
-        print()
         
         attempt_number = 1
         
@@ -444,7 +429,7 @@ Return only the JSON object, no other text."""
         while (len(game_state.remaining_words) >= 4 and 
                game_state.failed_attempts < game_state.max_failed_attempts):
             
-            print(f"\n{self.colorize(f'Round {attempt_number}', 'bold')}")
+            print(f"{self.colorize(f'\nRound {attempt_number}', 'bold')}")
             print(f"Words remaining: {len(game_state.remaining_words)}")
             print(f"Words: {', '.join(game_state.remaining_words)}")
             
@@ -466,37 +451,27 @@ Return only the JSON object, no other text."""
                 if remaining_color:
                     print(f"Color: {self.colorize(remaining_color.upper(), remaining_color)}")
                 
-                # Ask user if they want to get the category name from AI
+                # Use AI to name the final category based on the 4 remaining words
                 final_category_name = None
                 final_explanation = None
-                while True:
-                    choice = input("\nWould you like the AI to name this category? (yes/no): ").strip().lower()
-                    if choice in ['yes', 'y']:
-                        # Get category name from AI
-                        final_prompt = f"""These 4 words form the final category in a NYT Connections puzzle: {', '.join(game_state.remaining_words)}
+                final_prompt = f"""These 4 words form the final category in a NYT Connections puzzle: {', '.join(game_state.remaining_words)}
 
 What do these words have in common? Return ONLY a JSON object with this structure:
 {{
-    "category": "brief category name",
-    "explanation": "clear explanation of why these words belong together"
+"category": "brief category name",
+"explanation": "clear explanation of why these words belong together"
 }}"""
-                        
-                        final_suggestion = self.call_openai_api(final_prompt)
-                        if final_suggestion:
-                            final_category_name = final_suggestion['category']
-                            final_explanation = final_suggestion['explanation']
-                            print(f"\n🤖 AI suggests: {self.colorize(final_category_name, 'cyan')}")
-                            print(f"Explanation: {final_explanation}")
-                        else:
-                            final_category_name = "(error when attempting to name final category)"
-                            final_explanation = "(error when attempting to name final category)"
-                            print(f"\n❌ {self.colorize('Error: Could not get AI to name the final category', 'red')}")
-                        break
-                    elif choice in ['no', 'n']:
-                        print("✅ Puzzle solved! Final category left unnamed.")
-                        break
-                    else:
-                        print("❌ Please enter 'yes' or 'no'.")
+                
+                final_suggestion = self.call_openai_api(final_prompt)
+                if final_suggestion:
+                    final_category_name = final_suggestion['category']
+                    final_explanation = final_suggestion['explanation']
+                    print(f"\n🤖 AI suggests: {self.colorize(final_category_name, 'cyan')}")
+                    print(f"Explanation: {final_explanation}")
+                else:
+                    final_category_name = "(error when attempting to name final category)"
+                    final_explanation = "(error when attempting to name final category)"
+                    print(f"\n❌ {self.colorize('Error: Could not get AI to name the final category', 'red')}")
                 
                 # Add final category to solved groups with proper field separation
                 final_group_data = {
