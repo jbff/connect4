@@ -461,6 +461,10 @@ What do these words have in common? Return ONLY a JSON object with this structur
 "category": "brief category name",
 "explanation": "clear explanation of why these words belong together"
 }}"""
+
+                print()
+                print(f"* THINKING TIME BEFORE FINDING FINAL CATEGORY: {self.total_thinking_time}")
+                print()
                 
                 final_suggestion = self.call_openai_api(final_prompt)
                 if final_suggestion:
