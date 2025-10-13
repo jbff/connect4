@@ -18,6 +18,8 @@ import json
 import requests
 import argparse
 import time
+import threading
+import re
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 
@@ -118,12 +120,14 @@ class NYTConnectionsSolver:
         
         self.debug_mode = debug_mode
         self.total_thinking_time = 0.0  # Track total thinking time
+        self.animation_running = False  # Control animation thread
         
         # ANSI color codes for better output
         self.colors = {
             'red': '\033[91m',
             'green': '\033[92m',
             'yellow': '\033[93m',
+            'bright_yellow': '\033[93;1m',  # Bright yellow
             'blue': '\033[94m',
             'purple': '\033[95m',
             'cyan': '\033[96m',
@@ -136,9 +140,136 @@ class NYTConnectionsSolver:
         """Add color to text using ANSI escape codes."""
         return f"{self.colors.get(color, '')}{text}{self.colors['end']}"
     
+    def create_box(self, content: str, width: int = None) -> str:
+        """Create a nicely formatted box around content."""
+        # Remove ANSI codes to get actual text width for box calculation
+        import re
+        clean_content = re.sub(r'\x1b\[[0-9;]*m', '', content)
+        
+        if width is None:
+            width = len(clean_content)
+        
+        # Ensure width is at least as long as the content
+        width = max(width, len(clean_content))
+        
+        # Create the box
+        top_border = "┌" + "─" * (width + 2) + "┐"
+        content_line = f"│ {content}{' ' * (width - len(clean_content))} │"
+        bottom_border = "└" + "─" * (width + 2) + "┘"
+        
+        return f"{top_border}\n{content_line}\n{bottom_border}"
+    
+    def _wrap_text(self, text: str, width: int = 80) -> None:
+        """Wrap text to specified width, breaking at word boundaries."""
+        words = text.split()
+        lines = []
+        current_line = []
+        current_length = 0
+        
+        for word in words:
+            # Check if adding this word would exceed the width
+            if current_length + len(word) + (1 if current_line else 0) > width:
+                if current_line:
+                    lines.append(' '.join(current_line))
+                    current_line = [word]
+                    current_length = len(word)
+                else:
+                    # Single word longer than width, add it anyway
+                    lines.append(word)
+                    current_length = 0
+            else:
+                current_line.append(word)
+                current_length += len(word) + (1 if current_line else 0)
+        
+        # Add the last line if it has content
+        if current_line:
+            lines.append(' '.join(current_line))
+        
+        # Print each line with proper indentation
+        for line in lines:
+            print(f"   {line}")
+    
+    def display_current_game_state(self, game_state: GameState, attempt_number: int) -> None:
+        """Display the current game state in a visually appealing way."""
+        print("\n" + "═" * 80)
+        print(f"\n{self.colorize('🎮', 'bold')} {self.colorize(f'Round {attempt_number}', 'underline')}")
+        
+        # Display found categories grouped by color
+        if game_state.solved_groups:
+            print(f"\n{self.colorize('✅ Found Categories:', 'bold')}")
+            
+            # Color mapping for display
+            color_info = {
+                'yellow': {'emoji': '🟡', 'name': 'Yellow', 'color_code': 'yellow'},
+                'green': {'emoji': '🟢', 'name': 'Green', 'color_code': 'green'},
+                'blue': {'emoji': '🔵', 'name': 'Blue', 'color_code': 'blue'},
+                'purple': {'emoji': '🟣', 'name': 'Purple', 'color_code': 'purple'}
+            }
+            
+            # Display categories in the order they were found
+            for i, group in enumerate(game_state.solved_groups, 1):
+                stored_color = group.get('color', '').lower()
+                if stored_color in color_info:
+                    color_data = color_info[stored_color]
+                    words_text = ', '.join(group['words'])
+                    category_name = f"{color_data['name']} Category:"
+                    print(f"{color_data['emoji']} {self.colorize(category_name, color_data['color_code'])} {self.colorize(words_text, color_data['color_code'])}")
+                else:
+                    # Fallback for groups without stored color
+                    words_text = ', '.join(group['words'])
+                    print(f"⚪ {self.colorize(f'Group {i}:', 'cyan')} {words_text}")
+        
+        # Display remaining words with better formatting
+        if game_state.remaining_words:
+            print(f"\n{self.colorize('🔍 Remaining Words:', 'underline')} {self.colorize(f'({len(game_state.remaining_words)} left)', 'cyan')}")
+            
+            # Display words in a more organized grid-like format
+            words_per_line = 4
+            for i in range(0, len(game_state.remaining_words), words_per_line):
+                line_words = game_state.remaining_words[i:i + words_per_line]
+                # Pad shorter lines to maintain alignment
+                while len(line_words) < words_per_line:
+                    line_words.append("")
+                
+                # Format each word with consistent spacing
+                formatted_words = []
+                for word in line_words:
+                    if word:  # Only format non-empty words
+                        formatted_words.append(f"{self.colorize('•', 'cyan')} {self.colorize(word, 'bold')}")
+                    else:
+                        formatted_words.append("")
+                
+                # Join with consistent spacing
+                print("  " + "  ".join(f"{word:<20}" for word in formatted_words))
+        else:
+            print(f"\n{self.colorize('🎉 All words categorized!', 'green')}")
+    
     def show_thinking_progress(self):
-        """Show thinking progress indicator."""
-        print("🤔 Thinking...", end="", flush=True)
+        """Show thinking progress indicator with animated dots."""
+        print(f"\n{self.colorize('🤔', 'yellow')} {self.colorize('Thinking', 'bold')}", end="", flush=True)
+    
+    def animate_thinking_dots(self, duration: float):
+        """Show animated dots while thinking."""
+        # Use a shared variable to control the animation
+        self.animation_running = True
+        
+        def animate():
+            dots = [".", "..", "...", "...."]
+            start_time = time.time()
+            i = 0
+            while self.animation_running and time.time() - start_time < duration:
+                # Clear the line and show progressive dots with padding to clear any leftover characters
+                current_dots = dots[i % len(dots)]
+                padding = " " * (4 - len(current_dots))  # Pad to clear any leftover dots
+                print(f"\r{self.colorize('🤔', 'yellow')} {self.colorize('Thinking', 'bold')}{current_dots}{padding}", end="", flush=True)
+                time.sleep(0.5)
+                i += 1
+        
+        # Start animation in a separate thread
+        animation_thread = threading.Thread(target=animate)
+        animation_thread.daemon = True
+        animation_thread.start()
+        return animation_thread
     
     def create_prompt(self, game_state: GameState) -> str:
         """Create the prompt for the OpenAI API based on current game state."""
@@ -228,6 +359,9 @@ Return only the JSON object, no other text."""
             start_time = time.time()
             self.show_thinking_progress()
             
+            # Start animated dots
+            animation_thread = self.animate_thinking_dots(120)  # Max 120 seconds timeout
+            
             response = requests.post(
                 self.base_url,
                 headers=self.headers,
@@ -235,10 +369,15 @@ Return only the JSON object, no other text."""
                 timeout=120
             )
             
+            # Stop the animation
+            self.animation_running = False
+            
             # Calculate thinking time and update progress
             thinking_time = time.time() - start_time
             self.total_thinking_time += thinking_time  # Add to total
-            print(f" (thought for {thinking_time:.1f} seconds)")
+            
+            # Clear the animated line and show final result
+            print(f"\r{self.colorize('🤔', 'yellow')} {self.colorize('Thinking', 'bold')} (thought for {thinking_time:.1f} seconds)    ")
             
             if response.status_code != 200:
                 if self.debug_mode:
@@ -287,38 +426,71 @@ Return only the JSON object, no other text."""
                 return None
                 
         except requests.exceptions.RequestException as e:
-            print(f"❌ API request failed: {e}")
+            # Stop the animation
+            self.animation_running = False
+            print(f"\r❌ API request failed: {e}    ")
             return None
         except Exception as e:
-            print(f"❌ Unexpected error: {e}")
+            # Stop the animation
+            self.animation_running = False
+            print(f"\r❌ Unexpected error: {e}    ")
             return None
     
     def display_suggestion(self, suggestion: Dict, attempt_number: int) -> None:
         """Display the AI suggestion to the user."""
-        print(f"\n{self.colorize(f'🤖 Suggestion #{attempt_number}', 'bold')}")
-        print("-" * 30)
-        print(f"Group: {self.colorize(', '.join(suggestion['group']), 'cyan')}")
-        print(f"Category: {self.colorize(suggestion['category'], 'yellow')}")
-        print(f"Explanation: {suggestion['explanation']}")
-        print("-" * 30)
+        print(f"\n{self.colorize('🤖', 'bold')} {self.colorize(f'AI Suggestion #{attempt_number}', 'bold')}")
+        
+        # Create colorized versions
+        group_colored = f"{self.colorize('🎯 Group:', 'cyan')} {self.colorize(', '.join(suggestion['group']), 'cyan')}"
+        category_colored = f"{self.colorize('📝 Category:', 'yellow')} {self.colorize(suggestion['category'], 'yellow')}"
+        
+        # Create multi-line box content
+        box_content = f"{group_colored}\n{category_colored}"
+        
+        # Find the longest line to determine box width
+        lines = box_content.split('\n')
+        max_width = max(len(re.sub(r'\x1b\[[0-9;]*m', '', line)) for line in lines)
+        
+        # Create the box
+        print("┌" + "─" * (max_width + 2) + "┐")
+        for line in lines:
+            clean_line = re.sub(r'\x1b\[[0-9;]*m', '', line)
+            print(f"│ {line}{' ' * (max_width - len(clean_line))} │")
+        print("└" + "─" * (max_width + 2) + "┘")
+        
+        # Display explanation with better formatting
+        print(f"\n{self.colorize('💡', 'green')} {self.colorize('Explanation:', 'bold')}")
+        self._wrap_text(suggestion['explanation'], width=80)
     
     def get_user_feedback(self) -> Tuple[bool, Optional[str], bool]:
         """Get user feedback on the suggestion."""
         while True:
-            response = input("\nHow did this group work?\n"
-                           "yellow/green/blue/purple = correct (color indicates difficulty)\n"
-                           "no = completely wrong\n"
-                           "one = wrong but only off by one word\n"
-                           "Response: ").strip().lower()
+            print(f"\n{self.colorize('❓', 'bold')} {self.colorize('How did this group work?', 'bold')}")
+            print()
             
-            if response in ['yellow', 'green', 'blue', 'purple']:
-                return True, response.capitalize(), False
+            # Create a more visually appealing options display
+            print(f"  {self.colorize('✅ CORRECT:', 'green')}")
+            print(f"    {self.colorize('🟡', 'yellow')} [Y]ellow  {self.colorize('🟢', 'green')} [G]reen  {self.colorize('🔵', 'blue')} [B]lue  {self.colorize('🟣', 'purple')} [P]urple")
+            print(f"    {self.colorize('(color indicates difficulty)', 'cyan')}")
+            print()
+            print(f"  {self.colorize('❌ INCORRECT:', 'red')}")
+            print(f"    {self.colorize('❌', 'red')} [N]o = {self.colorize('completely wrong', 'red')}")
+            print(f"    {self.colorize('⚠️', 'yellow')} [1]/[O]ne = {self.colorize('wrong but only off by one word', 'yellow')}")
+            print()
+            
+            response = input(f"{self.colorize('Response:', 'bold')} ").strip().lower()
+            
+            if response in ['yellow', 'green', 'blue', 'purple', 'y', 'g', 'b', 'p']:
+                # Map shortcuts to full color names
+                color_map = {'y': 'yellow', 'g': 'green', 'b': 'blue', 'p': 'purple'}
+                color = color_map.get(response, response)
+                return True, color.capitalize(), False
             elif response in ['no', 'n']:
                 return False, None, False
-            elif response in ['one', '1']:
+            elif response in ['one', '1', 'o']:
                 return False, None, True  # One-off attempt
             else:
-                print("❌ Please enter: yellow, green, blue, purple, no, or one")
+                print(f"\n{self.colorize('❌', 'red')} Please enter: [Y]ellow, [G]reen, [B]lue, [P]urple, [N]o, [1]/[O]ne")
     
     def update_game_state(self, game_state: GameState, suggestion: Dict, 
                          accepted: bool, category: Optional[str] = None, was_one_off: bool = False) -> None:
@@ -338,7 +510,7 @@ Return only the JSON object, no other text."""
                 if word in game_state.remaining_words:
                     game_state.remaining_words.remove(word)
             
-            print(f"✅ Group accepted! {len(game_state.remaining_words)} words remaining.")
+            print(f"\n{self.colorize('✅', 'green')} {self.colorize('Group accepted!', 'green')} {self.colorize(f'{len(game_state.remaining_words)} words remaining', 'cyan')}")
         else:
             # Track the failed attempt
             game_state.failed_attempts += 1
@@ -347,17 +519,17 @@ Return only the JSON object, no other text."""
             if was_one_off:
                 game_state.one_off_count += 1  # Track for AI feedback
                 game_state.one_off_attempts.append(suggestion['group'])  # Track the words
-                print(f"⚠️  Group was close but off by one word. Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}")
+                print(f"\n{self.colorize('⚠️', 'yellow')} {self.colorize('Group was close but off by one word!', 'yellow')} {self.colorize(f'Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}', 'red')}")
             else:
-                print(f"❌ Group rejected. Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}")
+                print(f"\n{self.colorize('❌', 'red')} {self.colorize('Group rejected.', 'red')} {self.colorize(f'Failed attempts: {game_state.failed_attempts}/{game_state.max_failed_attempts}', 'red')}")
     
     def display_final_results(self, game_state: GameState) -> None:
         """Display the final results of the game."""
-        print(f"\n{self.colorize('🎉 Game Complete!', 'bold')}")
-        print("=" * 50)
+        print(f"\n{self.colorize('🎉', 'bold')} {self.colorize('Game Complete!', 'bold')}")
+        print("═" * 60)
         
         if game_state.solved_groups:
-            print(f"{self.colorize('🏆 SOLVED GROUPS:', 'bold')}")
+            print(f"\n{self.colorize('🏆', 'bold')} {self.colorize('SOLVED GROUPS:', 'bold')}")
             print()
             
             for i, group in enumerate(game_state.solved_groups, 1):
@@ -367,52 +539,97 @@ Return only the JSON object, no other text."""
                     # Use stored color
                     if stored_color == 'yellow':
                         color_emoji = "🟡"
+                        color_name = "Yellow"
                     elif stored_color == 'green':
                         color_emoji = "🟢"
+                        color_name = "Green"
                     elif stored_color == 'blue':
                         color_emoji = "🔵"
+                        color_name = "Blue"
                     elif stored_color == 'purple':
                         color_emoji = "🟣"
+                        color_name = "Purple"
                     else:
                         color_emoji = "⚪"  # fallback
+                        color_name = "Unknown"
                 else:
                     # Fallback to parsing category name (for backward compatibility)
                     category_lower = group['category'].lower()
                     if "yellow" in category_lower:
                         color_emoji = "🟡"
+                        color_name = "Yellow"
                     elif "green" in category_lower:
                         color_emoji = "🟢"
+                        color_name = "Green"
                     elif "blue" in category_lower:
                         color_emoji = "🔵"
+                        color_name = "Blue"
                     elif "purple" in category_lower:
                         color_emoji = "🟣"
+                        color_name = "Purple"
                     else:
                         color_emoji = "⚪"  # fallback
+                        color_name = "Unknown"
                 
-                print(f"{color_emoji} {self.colorize(f'Group {i}:', 'bold')} {', '.join(group['words'])}")
-                print(f"   {self.colorize('Category:', 'cyan')} {group['category']}")
-                print(f"   {self.colorize('Explanation:', 'yellow')} {group['explanation']}")
+                # Create a nice box for each group
+                words_text = ', '.join(group['words'])
+                group_header = f"{color_emoji} {color_name} Group: {words_text}"
+                
+                # Create colorized content
+                category_line = f"{self.colorize('Category:', 'cyan')} {group['category']}"
+                explanation_line = f"{self.colorize('Explanation:', 'yellow')} {group['explanation']}"
+                
+                # Create multi-line box content
+                box_content = f"{self.colorize(group_header, 'bold')}\n{category_line}\n{explanation_line}"
+                
+                # Find the longest line to determine box width
+                lines = box_content.split('\n')
+                max_width = max(len(re.sub(r'\x1b\[[0-9;]*m', '', line)) for line in lines)
+                max_width = min(max_width, 80)  # Cap at reasonable width
+                
+                # Create the box with separator
+                print("┌" + "─" * (max_width + 2) + "┐")
+                for i, line in enumerate(lines):
+                    clean_line = re.sub(r'\x1b\[[0-9;]*m', '', line)
+                    print(f"│ {line}{' ' * (max_width - len(clean_line))} │")
+                    if i == 0:  # Add separator after first line
+                        print("├" + "─" * (max_width + 2) + "┤")
+                print("└" + "─" * (max_width + 2) + "┘")
                 print()
         
         if game_state.remaining_words:
-            print(f"{self.colorize('❌ Unsolved words:', 'red')} {', '.join(game_state.remaining_words)}")
+            print(f"\n{self.colorize('❌', 'red')} {self.colorize('Unsolved words:', 'bold')} {self.colorize(', '.join(game_state.remaining_words), 'bold')}")
             print()
         
-        # Stats section
-        print(f"{self.colorize('📊 STATS:', 'bold')}")
-        print(f"   {self.colorize('Total groups solved:', 'green')} {len(game_state.solved_groups)}")
-        print(f"   {self.colorize('Failed attempts:', 'red')} {game_state.failed_attempts}")
-        print(f"   {self.colorize('Total thinking time:', 'cyan')} {self.total_thinking_time:.1f} seconds")
+        # Enhanced stats section
+        print(f"{self.colorize('📊', 'bold')} {self.colorize('STATS:', 'bold')}")
+        
+        # Create stats content
+        stats_lines = [
+            f"{self.colorize('Total groups solved:', 'green')} {len(game_state.solved_groups):>2}",
+            f"{self.colorize('Failed attempts:', 'red')} {game_state.failed_attempts:>2}",
+            f"{self.colorize('Thinking time:', 'cyan')} {self.total_thinking_time:>5.1f}s"
+        ]
+        
+        # Find the longest line for consistent box width
+        max_width = max(len(re.sub(r'\x1b\[[0-9;]*m', '', line)) for line in stats_lines)
+        
+        # Create the stats box
+        print("┌" + "─" * (max_width + 2) + "┐")
+        for line in stats_lines:
+            clean_line = re.sub(r'\x1b\[[0-9;]*m', '', line)
+            print(f"│ {line}{' ' * (max_width - len(clean_line))} │")
+        print("└" + "─" * (max_width + 2) + "┘")
         
         if game_state.failed_attempts >= game_state.max_failed_attempts:
-            print(f"\n{self.colorize('⚠️  Maximum failed attempts reached!', 'yellow')}")
+            print(f"\n{self.colorize('⚠️', 'yellow')} {self.colorize('Maximum failed attempts reached!', 'yellow')}")
         elif len(game_state.solved_groups) == 4:
-            print(f"\n{self.colorize('🎯 Perfect solve! All groups found!', 'green')}")
+            print(f"\n{self.colorize('🎯', 'green')} {self.colorize('Perfect solve! All groups found!', 'green')}")
     
     def run(self, words: List[str]):
         """Main game loop."""
-        print(self.colorize("🎯 NYT Connections Co-solver", "bold"))
-        print("=" * 40)
+        print(f"\n{self.colorize('🎯', 'bold')} {self.colorize('NYT Connections Co-solver', 'bold')}")
+        print("═" * 60)
         
         # Initialize game state
         game_state = GameState(
@@ -421,7 +638,8 @@ Return only the JSON object, no other text."""
             failed_attempts=0
         )
         
-        print(f"✅ Got {len(words)} words. Let's start solving!")
+        start_text = "Let's start solving!"
+        print(f"\n{self.colorize('✅', 'green')} {self.colorize('Got', 'green')} {self.colorize(f'{len(words)} words', 'cyan')}. {self.colorize(start_text, 'bold')}")
         
         attempt_number = 1
         
@@ -429,14 +647,13 @@ Return only the JSON object, no other text."""
         while (len(game_state.remaining_words) >= 4 and 
                game_state.failed_attempts < game_state.max_failed_attempts):
             
-            print(f"{self.colorize(f'\nRound {attempt_number}', 'bold')}")
-            print(f"Words remaining: {len(game_state.remaining_words)}")
-            print(f"Words: {', '.join(game_state.remaining_words)}")
+            # Display current game state in a visually appealing way
+            self.display_current_game_state(game_state, attempt_number)
             
             # Check if we have exactly 4 words left (final category)
             if len(game_state.remaining_words) == 4:
-                print(f"\n{self.colorize('🎯 Final Category!', 'bold')}")
-                print(f"Remaining words: {', '.join(game_state.remaining_words)}")
+                print(f"\n{self.colorize('🎯', 'bold')} {self.colorize('Final Category!', 'bold')}")
+                print(f"{self.colorize('🔍', 'cyan')} {self.colorize('Last 4 Words:', 'bold')} {self.colorize(', '.join(game_state.remaining_words), 'bold')}")
                 
                 # Determine the color based on solved groups
                 colors_used = [group.get('color', '').lower() for group in game_state.solved_groups if group.get('color')]
@@ -463,19 +680,22 @@ What do these words have in common? Return ONLY a JSON object with this structur
 }}"""
 
                 print()
-                print(f"* THINKING TIME BEFORE FINDING FINAL CATEGORY: {self.total_thinking_time}")
+                # Create a more visually appealing timing display
+                time_text = f"⏱️  Thinking Time Before Finding Final Category: {self.total_thinking_time:.1f} seconds"
+                colored_time_text = self.colorize(time_text, 'bright_yellow')
+                print(self.create_box(colored_time_text))
                 print()
                 
                 final_suggestion = self.call_openai_api(final_prompt)
                 if final_suggestion:
                     final_category_name = final_suggestion['category']
                     final_explanation = final_suggestion['explanation']
-                    print(f"\n🤖 AI suggests: {self.colorize(final_category_name, 'cyan')}")
+                    print(f"\n{self.colorize('🤖', 'bold')} AI suggests: {self.colorize(final_category_name, 'cyan')}")
                     print(f"Explanation: {final_explanation}")
                 else:
                     final_category_name = "(error when attempting to name final category)"
                     final_explanation = "(error when attempting to name final category)"
-                    print(f"\n❌ {self.colorize('Error: Could not get AI to name the final category', 'red')}")
+                    print(f"\n{self.colorize('❌', 'red')} {self.colorize('Error: Could not get AI to name the final category', 'red')}")
                 
                 # Add final category to solved groups with proper field separation
                 final_group_data = {
@@ -490,7 +710,7 @@ What do these words have in common? Return ONLY a JSON object with this structur
                 game_state.remaining_words.clear()
                 
                 # Mark puzzle as solved
-                print(self.colorize("🎉 Puzzle solved!", "green"))
+                print(f"\n{self.colorize('🎉', 'green')} {self.colorize('Puzzle solved!', 'green')}")
                 break
             
             # Create prompt and call API
@@ -526,7 +746,7 @@ What do these words have in common? Return ONLY a JSON object with this structur
             
             # Check if we've solved all groups
             if len(game_state.remaining_words) == 0:
-                print(self.colorize("🎉 All groups solved!", "green"))
+                print(f"\n{self.colorize('🎉', 'green')} {self.colorize('All groups solved!', 'green')}")
                 break
         
         # Display final results
