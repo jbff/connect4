@@ -1,11 +1,11 @@
 # NYT Connections Co-solver
 
-A Python CLI tool that helps solve NYT Connections puzzles using the o4-mini API. The program suggests conceptual groups of 4 words at a time, helping you solve the puzzle step by step.
+A Python CLI tool that helps solve NYT Connections puzzles using the gpt-6-luna API. The program suggests conceptual groups of 4 words at a time, helping you solve the puzzle step by step.
 
 ## Features
 
 - 🎯 **Interactive CLI interface** with command-line word input
-- 🤖 **AI-powered suggestions** using o4-mini model
+- 🤖 **AI-powered suggestions** using gpt-6-luna model
 - 🎨 **Colorized output** with emojis and ANSI colors
 - 🎯 **Smart final category handling** - automatically detects when only 4 words remain
 -  **Debug mode** for troubleshooting API issues
@@ -24,9 +24,9 @@ A Python CLI tool that helps solve NYT Connections puzzles using the o4-mini API
    cd connect4
    ```
 
-2. **Install dependencies:**
+2. **Install dependencies with uv:**
    ```bash
-   pip install -r requirements.txt
+   uv sync
    ```
 
 3. **Set up your OpenAI API key:**
@@ -65,6 +65,7 @@ python nyt_connections_solver.py word1,word2,word3,...,word16 --debug
 
 - `words`: Comma-separated list of 16 words
 - `--file`: File containing words (one per line or comma-separated)
+- `--model`: OpenAI model to use (defaults to `OPENAI_MODEL` env var or `gpt-6-luna`)
 - `--debug`: Enable debug output for troubleshooting
 
 ### File Format Support
@@ -102,7 +103,7 @@ fish
 - Validates exactly 16 words
 
 ### 2. **AI Analysis**
-- Uses o4-mini model for high-quality reasoning
+- Uses gpt-6-luna model for high-quality reasoning
 - Suggests one group of 4 related words at a time
 - Provides category name and explanation for each suggestion
 
@@ -148,7 +149,7 @@ Use `--debug` flag to see detailed API information:
 - Try running the program again
 - Use `--debug` to see the raw API response
 
-**Empty responses from o4-mini**
+**Empty responses from gpt-6-luna**
 - The model may need more tokens (already set to 4000)
 - Check if the model is available in your region
 - Use `--debug` to see detailed API responses
